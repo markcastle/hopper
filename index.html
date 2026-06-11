@@ -27,17 +27,18 @@
   /* ---------- HUD ---------- */
   #hud{
     position:fixed;top:0;left:0;right:0;
-    padding:calc(env(safe-area-inset-top,0px) + 10px) 14px 8px;
-    display:flex;align-items:center;gap:14px;
+    padding:calc(env(safe-area-inset-top,0px) + 8px) 12px 10px;
+    display:flex;align-items:center;gap:12px;
     pointer-events:none;
-    background:linear-gradient(to bottom, rgba(13,9,30,.78), rgba(13,9,30,0));
+    background:linear-gradient(to bottom, rgba(10,7,24,.95) 60%, rgba(10,7,24,0));
     z-index:5;
   }
-  .stat{display:flex;flex-direction:column;line-height:1.15}
-  .stat b{font-size:15px;letter-spacing:.06em}
-  .stat span{font-size:9px;letter-spacing:.22em;color:var(--dim)}
+  .stat{display:flex;flex-direction:column;line-height:1.2;
+        text-shadow:0 1px 3px rgba(0,0,0,.9)}
+  .stat b{font-size:clamp(16px,4.4vw,21px);letter-spacing:.05em}
+  .stat span{font-size:clamp(9px,2.4vw,11px);letter-spacing:.16em;color:#bdb2e8}
   #lives{display:flex;gap:5px;align-items:center;margin-left:auto}
-  .life{width:13px;height:13px;border-radius:50% 50% 42% 42%;background:var(--acid);
+  .life{width:15px;height:15px;border-radius:50% 50% 42% 42%;background:var(--acid);
         box-shadow:0 0 6px rgba(157,255,60,.7);position:relative}
   .life::before,.life::after{content:"";position:absolute;top:-2px;width:4px;height:4px;
         border-radius:50%;background:var(--acid)}
@@ -46,8 +47,9 @@
   .life.lost::before,.life.lost::after{background:#3a3158}
   #muteBtn{
     pointer-events:auto;margin-left:6px;
-    background:var(--panel);border:1px solid #463a73;border-radius:8px;
-    color:var(--ink);font:inherit;font-size:13px;padding:5px 9px;cursor:pointer;
+    background:var(--panel);border:1px solid #463a73;border-radius:9px;
+    color:var(--ink);font:inherit;font-size:16px;padding:7px 11px;cursor:pointer;
+    min-width:40px;min-height:38px;
   }
   #timerWrap{
     position:fixed;left:14px;right:14px;
@@ -115,6 +117,10 @@
     position:fixed;left:14px;bottom:calc(env(safe-area-inset-bottom,0px) + 14px);
     z-index:4;font-size:10px;letter-spacing:.18em;color:var(--dim);pointer-events:none;
     opacity:.8;
+  }
+  @media (pointer:coarse){ #hint{display:none !important} }
+  @media (max-width:380px){
+    #dpad{grid-template-columns:repeat(3,46px);grid-template-rows:repeat(3,46px);gap:4px}
   }
 </style>
 </head>
@@ -247,23 +253,85 @@ scene.background = new THREE.Color(DUSK);
 scene.fog = new THREE.Fog(DUSK, 26, 60);
 
 const camera = new THREE.PerspectiveCamera(50, 1, 0.1, 120);
-const CAM_TARGET = new THREE.Vector3(0, 0, -ROW_GOAL/2);
-const CAM_DIR = new THREE.Vector3(0, 1.25, 0.92).normalize();
+const CAM_TARGET = new THREE.Vector3(0, 0, -6.1);
+const DIR_LANDSCAPE = new THREE.Vector3(0, 1.25, 0.92).normalize();
+const DIR_PORTRAIT  = new THREE.Vector3(0, 1.95, 0.70).normalize();
+const CAM_DIR = DIR_LANDSCAPE.clone();
 let camDist = 20;
+const isCoarse = !!(window.matchMedia && window.matchMedia('(pointer:coarse)').matches);
+
+/* The volume that must always be on screen: play area + rails + a little air.
+   Fitting projects these corners and binary-searches the camera distance,
+   so framing is exact for any aspect ratio instead of approximated. */
+const FIT_PTS = (() => {
+  const pts = [];
+  [-8.6, 8.6].forEach(x =>
+    [1.6, -13.8].forEach(z =>
+      [0, 1.1].forEach(y => pts.push(new THREE.Vector3(x, y, z)))));
+  return pts;
+})();
+const _proj = new THREE.Vector3();
+
+function viewSize(){
+  const vv = window.visualViewport;
+  return {
+    w: Math.max(1, Math.round(vv ? vv.width : window.innerWidth)),
+    h: Math.max(1, Math.round(vv ? vv.height : window.innerHeight)),
+  };
+}
 
 function fitCamera(){
-  const w = window.innerWidth, h = window.innerHeight;
+  const { w, h } = viewSize();
   renderer.setSize(w, h, false);
+  canvas.style.width = w + 'px';
+  canvas.style.height = h + 'px';
   camera.aspect = w / h;
-  const vFov = THREE.MathUtils.degToRad(camera.fov);
-  const hFov = 2 * Math.atan(Math.tan(vFov/2) * camera.aspect);
-  const distW = 9.2 / Math.tan(hFov/2);   // fit board width
-  const distH = 8.6 / Math.tan(vFov/2);   // fit board depth (projected)
-  camDist = Math.max(distW, distH);
   camera.updateProjectionMatrix();
+
+  /* steeper, more top-down angle as the screen narrows — keeps the board big
+     on portrait phones instead of wasting width on perspective spread */
+  const blend = THREE.MathUtils.clamp((1.05 - camera.aspect) / 0.55, 0, 1);
+  CAM_DIR.copy(DIR_LANDSCAPE).lerp(DIR_PORTRAIT, blend).normalize();
+
+  /* reserve real screen space for the HUD (top) and d-pad (bottom on touch) */
+  const hudEl = document.getElementById('hud');
+  const hudH = (hudEl && hudEl.offsetHeight) || 0;
+  const topPx = (hudH > 0 ? hudH : 58) + 12;
+  const botPx = isCoarse ? 26 : 16;
+  const sidePx = 8;
+  const xM   = 1 - (2 * sidePx) / w;
+  const yMax = 1 - (2 * topPx) / h;
+  const yMin = -1 + (2 * botPx) / h;
+
+  const tw = document.getElementById('timerWrap');
+  if (tw) tw.style.top = hudH > 0
+    ? (hudH - 4) + 'px'
+    : 'calc(env(safe-area-inset-top,0px) + 56px)';
+
+  function fits(d){
+    camera.position.copy(CAM_TARGET).addScaledVector(CAM_DIR, d);
+    camera.lookAt(CAM_TARGET);
+    camera.updateMatrixWorld(true);
+    for (const p of FIT_PTS){
+      _proj.copy(p).project(camera);
+      if (_proj.x < -xM || _proj.x > xM || _proj.y < yMin || _proj.y > yMax) return false;
+    }
+    return true;
+  }
+  let lo = 6, hi = 95;
+  if (!fits(hi)){ camDist = hi; return; }
+  for (let i = 0; i < 26; i++){
+    const mid = (lo + hi) / 2;
+    if (fits(mid)) hi = mid; else lo = mid;
+  }
+  camDist = hi;
 }
 window.addEventListener('resize', fitCamera);
 window.addEventListener('orientationchange', () => setTimeout(fitCamera, 250));
+if (window.visualViewport){
+  window.visualViewport.addEventListener('resize', fitCamera);
+  window.visualViewport.addEventListener('scroll', fitCamera);
+}
 fitCamera();
 
 /* lights */
@@ -367,6 +435,17 @@ const slotPads = SLOT_XS.map(x => {
   grp.position.set(x, -0.12, -ROW_GOAL);
   world.add(grp);
   return grp;
+});
+
+/* ---- play-area boundary ----
+   The ground beyond the playable edge is dimmed, so the lighter strip
+   IS the playfield — no fences needed. */
+const dimMat = new THREE.MeshBasicMaterial({ color:0x0a0718, transparent:true, opacity:0.45, depthWrite:false });
+[-1, 1].forEach(s => {
+  const p = new THREE.Mesh(new THREE.PlaneGeometry(10.5, 18.5), dimMat);
+  p.rotation.x = -Math.PI/2;
+  p.position.set(s * 12.95, 0.07, -6.3);
+  world.add(p);
 });
 
 /* framing trees outside the playfield */
@@ -793,6 +872,7 @@ function startGame(){
   document.getElementById('timerWrap').style.display = 'block';
   document.getElementById('hint').style.display = 'block';
   refreshHUD();
+  fitCamera();   // HUD is now visible; re-measure so the board sits below it
 }
 
 function togglePause(force){
@@ -986,7 +1066,7 @@ function update(dt){
   }
 
   /* camera: fixed frame with a gentle lean toward the frog */
-  const leanX = THREE.MathUtils.clamp(frog.position.x, COL_MIN, COL_MAX) * 0.12;
+  const leanX = THREE.MathUtils.clamp(frog.position.x, COL_MIN, COL_MAX) * 0.05;
   const tgt = CAM_TARGET.clone(); tgt.x += leanX;
   camera.position.copy(tgt).addScaledVector(CAM_DIR, camDist);
   camera.lookAt(tgt);
